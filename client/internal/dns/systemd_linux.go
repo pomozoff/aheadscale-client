@@ -242,14 +242,15 @@ func (s *systemdDbusConfigurator) hostDNSMatches(ctx context.Context, config Hos
 	if iface.Index != s.wgIndex {
 		return false, fmt.Errorf("system DNS link %q changed since activation", s.ifaceName)
 	}
-	obj, closeConn, err := getDbusObject(systemdResolvedDest, s.dbusLinkObject)
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	conn, err := dbus.ConnectSystemBus(dbus.WithContext(ctx))
 	if err != nil {
 		return false, err
 	}
-	defer closeConn()
+	defer conn.Close()
 
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
+	obj := conn.Object(systemdResolvedDest, s.dbusLinkObject)
 	var properties map[string]dbus.Variant
 	err = obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.GetAll", 0, systemdDbusLinkInterface).Store(&properties)
 	if err != nil {
