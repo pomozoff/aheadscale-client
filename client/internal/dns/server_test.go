@@ -1381,8 +1381,9 @@ func TestRepairHostDNS(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	server := &DefaultServer{
-		ctx:     ctx,
-		service: &mockService{},
+		ctx:          ctx,
+		service:      &mockService{},
+		handlerChain: NewHandlerChain(),
 		currentConfig: HostDNSConfig{
 			ServerIP:   netip.MustParseAddr("100.88.19.208"),
 			ServerPort: DefaultPort,
