@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -230,6 +232,64 @@ func (s *systemdDbusConfigurator) getOriginalNameservers() []netip.Addr {
 
 func (s *systemdDbusConfigurator) supportCustomPort() bool {
 	return true
+}
+
+func (s *systemdDbusConfigurator) hostDNSMatches(ctx context.Context, config HostDNSConfig) (bool, error) {
+	iface, err := net.InterfaceByName(s.ifaceName)
+	if err != nil {
+		return false, err
+	}
+	if iface.Index != s.wgIndex {
+		return false, fmt.Errorf("system DNS link %q changed since activation", s.ifaceName)
+	}
+	obj, closeConn, err := getDbusObject(systemdResolvedDest, s.dbusLinkObject)
+	if err != nil {
+		return false, err
+	}
+	defer closeConn()
+
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	var properties map[string]dbus.Variant
+	err = obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.GetAll", 0, systemdDbusLinkInterface).Store(&properties)
+	if err != nil {
+		return false, err
+	}
+	var servers []systemdDbusDNSInput
+	var domains []systemdDbusLinkDomainsInput
+	var defaultRoute bool
+	if err := dbus.Store([]any{properties["DNS"], properties["Domains"], properties["DefaultRoute"]}, &servers, &domains, &defaultRoute); err != nil {
+		return false, err
+	}
+	return matchesSystemdLink(config, servers, domains, defaultRoute), nil
+}
+
+func matchesSystemdLink(config HostDNSConfig, servers []systemdDbusDNSInput, domains []systemdDbusLinkDomainsInput, defaultRoute bool) bool {
+	if len(servers) != 1 || config.RouteAll != defaultRoute {
+		return false
+	}
+	installedIP, ok := netip.AddrFromSlice(servers[0].Address)
+	if !ok || installedIP != config.ServerIP {
+		return false
+	}
+	// resolved may normalize capitalization and remove the trailing dot.
+	key := func(name string, matchOnly bool) systemdDbusLinkDomainsInput {
+		return systemdDbusLinkDomainsInput{Domain: strings.ToLower(strings.TrimSuffix(name, ".")), MatchOnly: matchOnly}
+	}
+	want := make(map[systemdDbusLinkDomainsInput]struct{})
+	for _, d := range config.Domains {
+		if !d.Disabled {
+			want[key(d.Domain, d.MatchOnly)] = struct{}{}
+		}
+	}
+	if config.RouteAll {
+		want[key(nbdns.RootZone, true)] = struct{}{}
+	}
+	got := make(map[systemdDbusLinkDomainsInput]struct{}, len(domains))
+	for _, d := range domains {
+		got[key(d.Domain, d.MatchOnly)] = struct{}{}
+	}
+	return maps.Equal(want, got)
 }
 
 func (s *systemdDbusConfigurator) applyDNSConfig(config HostDNSConfig, stateManager *statemanager.Manager) error {

@@ -1368,6 +1368,71 @@ func TestExtraDomains(t *testing.T) {
 	}
 }
 
+type repairableHostConfigurator struct {
+	*mockHostConfigurator
+	check func(HostDNSConfig) (bool, error)
+}
+
+func (m *repairableHostConfigurator) hostDNSMatches(_ context.Context, config HostDNSConfig) (bool, error) {
+	return m.check(config)
+}
+
+func TestRepairHostDNS(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server := &DefaultServer{
+		ctx:     ctx,
+		service: &mockService{},
+		currentConfig: HostDNSConfig{
+			ServerIP:   netip.MustParseAddr("100.88.19.208"),
+			ServerPort: DefaultPort,
+			Domains:    []DomainConfig{{Domain: "aheadscale.internal"}},
+		},
+	}
+	var installed HostDNSConfig
+	var writes, reads int
+	var readErr error
+	manager := &repairableHostConfigurator{
+		mockHostConfigurator: &mockHostConfigurator{
+			applyDNSConfigFunc: func(config HostDNSConfig, _ *statemanager.Manager) error {
+				writes++
+				installed = config
+				return nil
+			},
+		},
+		check: func(config HostDNSConfig) (bool, error) {
+			reads++
+			return installed.ServerIP == config.ServerIP && len(installed.Domains) == len(config.Domains), readErr
+		},
+	}
+	server.hostManager = manager
+	server.applyHostConfig()
+	require.Equal(t, 1, writes)
+	server.repairHostConfig()
+	require.Equal(t, 1, writes, "healthy link")
+
+	installed.Domains = nil
+	readErr = fmt.Errorf("resolver unavailable")
+	server.repairHostConfig()
+	require.Equal(t, 1, writes, "failed read must not trigger writes")
+
+	readErr = nil
+	server.repairHostConfig()
+	require.Equal(t, 2, writes, "host config hash is unchanged but the resolver lost its domains")
+	require.Equal(t, server.currentConfig, installed)
+
+	installed = HostDNSConfig{}
+	server.hostManager = &noopHostConfigurator{}
+	server.repairHostConfig()
+	require.Equal(t, 3, reads, "host DNS has been disabled")
+
+	server.hostManager = manager
+	cancel()
+	server.repairHostConfig()
+	require.Equal(t, 3, reads, "server has stopped")
+	require.Equal(t, 2, writes)
+}
+
 func TestExtraDomainsRefCounting(t *testing.T) {
 	mockHostConfig := &mockHostConfigurator{
 		applyDNSConfigFunc: func(config HostDNSConfig, _ *statemanager.Manager) error {

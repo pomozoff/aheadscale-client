@@ -463,6 +463,9 @@ func (s *DefaultServer) Initialize() (err error) {
 		return fmt.Errorf("initialize: %w", err)
 	}
 	s.hostManager = hostManager
+	if NativeNetworkManagerEnabled(s.ctx) {
+		s.startHostDNSRepair()
+	}
 	// On mobile-permanent setups the seeded host DNS list is the only
 	// source until the first network-map arrives; register it now so DNS
 	// works in that window. Desktop host managers register fallback when
@@ -734,6 +737,40 @@ func (s *DefaultServer) enableDNS() error {
 }
 
 func (s *DefaultServer) applyHostConfig() {
+	s.syncHostConfig(nil)
+}
+
+type hostDNSConfigChecker interface {
+	hostDNSMatches(context.Context, HostDNSConfig) (bool, error)
+}
+
+func (s *DefaultServer) startHostDNSRepair() {
+	const interval = 3 * time.Second
+	s.shutdownWg.Add(1)
+	go func() {
+		defer s.shutdownWg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-ticker.C:
+				s.repairHostConfig()
+			}
+		}
+	}()
+}
+
+func (s *DefaultServer) repairHostConfig() {
+	s.mux.Lock()
+	defer s.mux.Unlock()
+	if checker, ok := s.hostManager.(hostDNSConfigChecker); ok && s.currentConfig.ServerIP.IsValid() {
+		s.syncHostConfig(checker)
+	}
+}
+
+func (s *DefaultServer) syncHostConfig(checker hostDNSConfigChecker) {
 	// prevent reapplying config if we're shutting down
 	if s.ctx.Err() != nil {
 		return
@@ -760,16 +797,29 @@ func (s *DefaultServer) applyHostConfig() {
 
 	log.Debugf("extra match domains: %v", maps.Keys(s.extraDomains))
 
+	if checker != nil {
+		matches, err := checker.hostDNSMatches(s.ctx, config)
+		if err != nil {
+			log.Debugf("check system DNS for drift: %v", err)
+			return
+		}
+		if matches || s.ctx.Err() != nil {
+			return
+		}
+		log.Infof("reapplying DNS settings for the Aheadscale interface after system DNS changed")
+	}
+
 	hash, err := hashstructure.Hash(config, hashstructure.FormatV2, &hashstructure.HashOptions{
 		ZeroNil:         true,
 		IgnoreZeroValue: true,
 		SlicesAsSets:    true,
 		UseStringer:     true,
 	})
+	unchanged := err == nil && s.currentConfigHash == hash
 	if err != nil {
 		log.Warnf("unable to hash the host dns configuration, will apply config anyway: %s", err)
 		// Fall through to apply config anyway (fail-safe approach)
-	} else if s.currentConfigHash == hash {
+	} else if unchanged && checker == nil {
 		log.Debugf("not applying host config as there are no changes")
 		return
 	}
@@ -785,7 +835,9 @@ func (s *DefaultServer) applyHostConfig() {
 		s.currentConfigHash = hash
 	}
 
-	s.registerFallback()
+	if !unchanged {
+		s.registerFallback()
+	}
 }
 
 // registerFallback registers original nameservers as low-priority fallback handlers.
