@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/netbirdio/netbird/client/proto"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const ControlSocket = "/run/aheadscale/networkmanager-control.sock"
@@ -47,14 +49,20 @@ func (c *Controller) Configure(manager *Manager, daemon proto.DaemonServiceClien
 func (c *Controller) observeEngine(ctx context.Context, observation Observation) Observation {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	status, err := c.daemon.Status(ctx, &proto.StatusRequest{GetFullPeerStatus: true})
+	response, err := c.daemon.Status(ctx, &proto.StatusRequest{GetFullPeerStatus: true})
 	if err != nil {
-		return observation
-	}
-	observation.EngineAvailable = true
-	observation.NeedsLogin = strings.EqualFold(status.GetStatus(), "NeedsLogin") || strings.EqualFold(status.GetStatus(), "LoginFailed")
-	if !strings.EqualFold(status.GetStatus(), "Connected") {
-		return observation
+		observation.EngineUncertain = errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded || status.Code(err) == codes.Unavailable
+		if observation.VPNActive {
+			log.Printf("Aheadscale native VPN status unavailable: %s", status.Code(err))
+		}
+	} else {
+		observation.EngineAvailable = true
+		observation.NeedsLogin = strings.EqualFold(response.GetStatus(), "NeedsLogin") || strings.EqualFold(response.GetStatus(), "LoginFailed") || strings.EqualFold(response.GetStatus(), "SessionExpired")
+		observation.EngineUncertain = strings.EqualFold(response.GetStatus(), "Connecting")
+		if strings.EqualFold(response.GetStatus(), "Connected") {
+			observation.EngineAddress = response.GetFullStatus().GetLocalPeerState().GetIP()
+			observation.EngineUncertain = observation.EngineAddress == ""
+		}
 	}
 	iface, err := net.InterfaceByName("Aheadscale")
 	if err != nil || iface.Flags&net.FlagUp == 0 {
@@ -64,11 +72,12 @@ func (c *Controller) observeEngine(ctx context.Context, observation Observation)
 	if err != nil {
 		return observation
 	}
-	actual := make([]string, 0, len(addresses))
+	observation.InterfaceIndex = iface.Index
+	observation.InterfaceAddresses = make([]string, 0, len(addresses))
 	for _, address := range addresses {
-		actual = append(actual, address.String())
+		observation.InterfaceAddresses = append(observation.InterfaceAddresses, address.String())
 	}
-	observation.EngineReady = readyInterfaceAddress(status.GetFullStatus().GetLocalPeerState().GetIP(), actual)
+	observation.EngineReady = readyInterfaceAddress(observation.EngineAddress, observation.InterfaceAddresses)
 	return observation
 }
 func listenControlSocket() (net.Listener, error) {

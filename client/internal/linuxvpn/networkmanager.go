@@ -161,7 +161,7 @@ func (m *Manager) Snapshot(ctx context.Context) (Observation, error) {
 	if _, err = m.profile(ctx, conn, owner); err != nil {
 		return Observation{}, err
 	}
-	_, state, err := m.active(ctx, conn, owner)
+	active, state, err := m.active(ctx, conn, owner)
 	if err != nil {
 		return Observation{}, err
 	}
@@ -169,7 +169,7 @@ func (m *Manager) Snapshot(ctx context.Context) (Observation, error) {
 	if err != nil || currentOwner != owner {
 		return Observation{}, fmt.Errorf("NetworkManager сменил владельца")
 	}
-	return Observation{Owner: owner, VPNActive: state == 2, VPNConnecting: state == 1 || state == 3}, nil
+	return Observation{Owner: owner, ActivePath: string(active), VPNActive: state == 2, VPNConnecting: state == 1 || state == 3}, nil
 }
 
 // EnsureProfile creates only the UUID from a verified installation receipt.

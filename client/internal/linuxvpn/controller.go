@@ -14,18 +14,19 @@ import (
 // Controller holds the session intention independently of the desktop process.
 // The gate keeps new attempts behind the previous engine cleanup.
 type Controller struct {
-	prepare func(context.Context, uint64) error
-	manager *Manager
-	daemon  proto.DaemonServiceClient
-	ready   func(context.Context) error
-	track   func(context.Context, uint64, Intent) (activationSession, error)
-	owner   string
-	mu      sync.Mutex
-	gate    chan struct{}
-	path    string
-	saved   savedIntent
-	state   State
-	down    func(context.Context) error
+	prepare   func(context.Context, uint64) error
+	manager   *Manager
+	daemon    proto.DaemonServiceClient
+	ready     func(context.Context) error
+	track     func(context.Context, uint64, Intent) (activationSession, error)
+	owner     string
+	mu        sync.Mutex
+	gate      chan struct{}
+	path      string
+	saved     savedIntent
+	state     State
+	lastReady readySession
+	down      func(context.Context) error
 }
 
 func NewController(path, bootID string, autoConnect bool) (*Controller, error) {

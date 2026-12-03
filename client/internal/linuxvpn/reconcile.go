@@ -2,7 +2,10 @@
 
 package linuxvpn
 
-import "net/netip"
+import (
+	"net/netip"
+	"time"
+)
 
 type Action uint8
 
@@ -14,13 +17,29 @@ const (
 )
 
 type Observation struct {
-	Generation      uint64
-	Owner           string
-	VPNActive       bool
-	VPNConnecting   bool
-	EngineAvailable bool
-	EngineReady     bool
-	NeedsLogin      bool
+	Generation         uint64
+	Owner              string
+	VPNActive          bool
+	VPNConnecting      bool
+	EngineAvailable    bool
+	EngineReady        bool
+	NeedsLogin         bool
+	ActivePath         string
+	EngineUncertain    bool
+	EngineAddress      string
+	InterfaceIndex     int
+	InterfaceAddresses []string
+}
+
+// A failed Status RPC does not establish that a previously verified tunnel died.
+// Keep only the exact active link for a bounded interval while Status recovers.
+const roamingStatusGrace = 30 * time.Second
+
+type readySession struct {
+	generation                 uint64
+	owner, activePath, address string
+	index                      int
+	at                         time.Time
 }
 
 // Reconcile distinguishes lost service ownership from an explicit Cancel.
@@ -83,11 +102,23 @@ func (c *Controller) Reconcile(observation Observation) Action {
 	}
 	if observation.VPNActive {
 		if !observation.EngineReady {
+			last := c.lastReady
+			if observation.EngineUncertain && !observation.NeedsLogin &&
+				last.generation == c.saved.Intent.Generation && last.owner == observation.Owner &&
+				last.activePath != "" && last.activePath == observation.ActivePath &&
+				last.index > 0 && last.index == observation.InterfaceIndex &&
+				time.Since(last.at) < roamingStatusGrace && readyInterfaceAddress(last.address, observation.InterfaceAddresses) {
+				return NoAction
+			}
+			c.lastReady = readySession{}
 			return Deactivate
 		}
+		c.lastReady = readySession{generation: c.saved.Intent.Generation, owner: observation.Owner,
+			activePath: observation.ActivePath, address: observation.EngineAddress, index: observation.InterfaceIndex, at: time.Now()}
 		c.state.Phase = Connected
 		return NoAction
 	}
+	c.lastReady = readySession{}
 	if c.saved.ActivationGeneration != 0 {
 		return NoAction
 	}

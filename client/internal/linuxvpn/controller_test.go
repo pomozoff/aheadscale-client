@@ -250,6 +250,40 @@ func TestDaemonLossClearsConnected(t *testing.T) {
 	}
 }
 
+func TestActiveSessionSurvivesTransientStatusFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		change func(*Controller, *Observation)
+		want Action
+	}{
+		{"same link", func(*Controller, *Observation) {}, NoAction},
+		{"expired grace", func(c *Controller, _ *Observation) { c.lastReady.at = time.Now().Add(-31 * time.Second) }, Deactivate},
+		{"different link", func(_ *Controller, o *Observation) { o.InterfaceIndex++ }, Deactivate},
+		{"different address", func(_ *Controller, o *Observation) { o.InterfaceAddresses = []string{"100.88.19.209/16"} }, Deactivate},
+		{"different activation", func(_ *Controller, o *Observation) { o.ActivePath = "/new" }, Deactivate},
+		{"confirmed failure", func(_ *Controller, o *Observation) { o.EngineUncertain = false }, Deactivate},
+		{"login expired", func(_ *Controller, o *Observation) { o.NeedsLogin = true }, Deactivate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := NewController(filepath.Join(t.TempDir(), "state"), "boot", true)
+			if err != nil { t.Fatal(err) }
+			o := Observation{Owner: ":1.1", ActivePath: "/active", VPNActive: true, EngineReady: true, EngineAddress: "100.88.19.208/16", InterfaceIndex: 7, InterfaceAddresses: []string{"100.88.19.208/16"}}
+			if got := c.Reconcile(o); got != NoAction { t.Fatalf("initial action: %v", got) }
+			o.EngineReady = false
+			o.EngineAddress = ""
+			o.EngineUncertain = true
+			tc.change(c, &o)
+			if got := c.Reconcile(o); got != tc.want { t.Fatalf("action %v, want %v", got, tc.want) }
+			if tc.want == NoAction {
+				o.EngineUncertain = false
+				o.EngineReady = true
+				o.EngineAddress = "100.88.19.208/16"
+				if got := c.Reconcile(o); got != NoAction || c.State().Phase != Connected { t.Fatal("did not restore Connected") }
+			}
+		})
+	}
+}
+
 func TestNeedsLoginSurvivesPluginFailureCleanup(t *testing.T) {
 	c, err := NewController(filepath.Join(t.TempDir(), "state"), "boot", true)
 	if err != nil {
