@@ -1,0 +1,70 @@
+name: Preserve exact Aheadscale r4 preview artifacts
+on:
+  push:
+    branches: ['codex/r4-artifact-preserve']
+    paths: ['.github/workflows/aheadscale-r4-artifact-preserve.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  preserve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Retrieve existing AMD64 preview
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47514655648
+          name: aheadscale-linux-amd64-UNSIGNED-PREVIEW
+          path: input/amd64
+      - name: Retrieve existing ARM64 preview
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47206404866
+          name: aheadscale-linux-arm64-UNSIGNED-PREVIEW
+          path: input/arm64
+      - name: Verify exact four package hashes and prepare retention manifest
+        run: |
+          python3 -B - <<'PY'
+          import hashlib,json,os,shutil
+          from pathlib import Path
+          source='d435b2c3b2a370185c960266df5a1d2ffde2504e'
+          version='0.80.0-aheadscale.46'
+          expected=[
+              ('amd64','aheadscale_0.80.0-aheadscale.46_linux_amd64_public.deb','48482265d6b756d6d7926b724a5ae01d864f59d9c966d09f99c577759d2f17ef',47514655648),
+              ('amd64','aheadscale_0.80.0-aheadscale.46_linux_amd64_public_cli.deb','c75f9520bc28efcb7389600e467c4d031c6ab0bb038999e30caafbcc00b35333',47514655648),
+              ('arm64','aheadscale_0.80.0-aheadscale.46_linux_arm64_public.deb','36fb3119a74205fdf7a9c5724abf1b5a5473925894d18d689e71f762e710f7ff',47206404866),
+              ('arm64','aheadscale_0.80.0-aheadscale.46_linux_arm64_public.rpm','300c8a27db187a083ece34c31e52a69762095be6b7f8c5f27a42fa1df24147e8',47206404866),
+          ]
+          out=Path('preserved');out.mkdir();packages=[]
+          for arch,name,sha,run_id in expected:
+              candidates=[p for p in (Path('input')/arch).rglob(name) if p.is_file() and not p.is_symlink()]
+              if len(candidates)!=1:raise SystemExit(f'{name}: expected exactly one input file, got {len(candidates)}')
+              p=candidates[0]
+              with p.open('rb') as f:actual=hashlib.file_digest(f,'sha256').hexdigest()
+              if actual!=sha:raise SystemExit(f'{name}: SHA-256 mismatch')
+              dst=out/name;shutil.copyfile(p,dst)
+              with dst.open('rb') as f:assert hashlib.file_digest(f,'sha256').hexdigest()==sha
+              packages.append({'file':name,'architecture':arch,'size':dst.stat().st_size,'sha256':sha,'original_run_id':run_id})
+          manifest={'schema_version':1,'candidate_set':'aheadscale-beta-20261207-r4','version':version,'source_commit':source,'publication_status':'UNSIGNED_PREVIEW_NOT_PUBLISHED_AS_BETA','release_ready':False,'packages':packages}
+          (out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+          (out/'SHA256SUMS').write_text(''.join(f"{p['sha256']}  {p['file']}\n" for p in packages))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as summary:
+              summary.write('## r4 candidate retention: 4/4 SHA-256 PASS\n\nNo rebuild, signing, release or public beta admission. Existing unsigned preview bytes only.\n\n')
+              summary.write('\n'.join(f"- `{p['file']}`: {p['size']} bytes, original run {p['original_run_id']}" for p in packages)+'\n')
+          PY
+          cd preserved
+          sha256sum -c SHA256SUMS
+      - name: Preserve only previously verified preview bytes for 30 days
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: aheadscale-r4-46-UNSIGNED-PREVIEW-preserved
+          path: preserved/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+      - name: Retention summary (no release)
+        run: echo 'Retention artifact stored; this is not a published beta.' >> "$GITHUB_STEP_SUMMARY"
