@@ -389,6 +389,42 @@ func TestConn_onWGDisconnected_NoEscalationWithoutRosenpass(t *testing.T) {
 	assert.Empty(t, disconnected, "escalation must be limited to rosenpass connections")
 }
 
+
+// A watchdog exits after its timeout callback, so the reference must be
+// retired even when another transport will immediately take over.
+func TestAheadscaleWGTimeoutRetiresWatcher(t *testing.T) {
+	var disconnected []string
+	conn := newWGTimeoutTestConn(false, &disconnected)
+	ctx, cancel := context.WithCancel(conn.ctx)
+	defer cancel()
+	conn.wgWatcher = &WGWatcher{}
+	conn.wgWatcherCancel = cancel
+
+	conn.onWGDisconnected(ctx)
+
+	assert.Nil(t, conn.wgWatcher)
+	assert.Nil(t, conn.wgWatcherCancel)
+	assert.ErrorIs(t, ctx.Err(), context.Canceled)
+}
+
+// Obsolete timeout callbacks must not retire a newer watcher.
+func TestAheadscaleWGTimeoutIgnoresRetiredGeneration(t *testing.T) {
+	var disconnected []string
+	conn := newWGTimeoutTestConn(false, &disconnected)
+	oldCtx, oldCancel := context.WithCancel(conn.ctx)
+	oldCancel()
+	newCtx, newCancel := context.WithCancel(conn.ctx)
+	defer newCancel()
+	current := &WGWatcher{}
+	conn.wgWatcher = current
+	conn.wgWatcherCancel = newCancel
+
+	conn.onWGDisconnected(oldCtx)
+
+	assert.Same(t, current, conn.wgWatcher)
+	assert.NoError(t, newCtx.Err())
+}
+
 func TestMetricsConnType(t *testing.T) {
 	tests := []struct {
 		name     string
