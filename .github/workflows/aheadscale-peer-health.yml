@@ -23,4 +23,5 @@ jobs:
         run: test -z "$(gofmt -l client/internal/peer/conn.go client/internal/peer/conn_test.go)"
       - name: Summary
         if: always()
-        run: printf '### AHEAD-41 peer health\n\nSource: `%s`\nResult: `%s`\n' "$GITHUB_SHA" "${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          printf '### AHEAD-41 peer health\n\nSource: `%s`\nResult: `%s`\n' "$GITHUB_SHA" "${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"

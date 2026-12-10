@@ -389,7 +389,6 @@ func TestConn_onWGDisconnected_NoEscalationWithoutRosenpass(t *testing.T) {
 	assert.Empty(t, disconnected, "escalation must be limited to rosenpass connections")
 }
 
-
 // A watchdog exits after its timeout callback, so the reference must be
 // retired even when another transport will immediately take over.
 func TestAheadscaleWGTimeoutRetiresWatcher(t *testing.T) {
