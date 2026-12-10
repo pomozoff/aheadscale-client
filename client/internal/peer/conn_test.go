@@ -3,6 +3,8 @@ package peer
 import (
 	"context"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/netbirdio/netbird/client/internal/peer/dispatcher"
 	"github.com/netbirdio/netbird/client/internal/peer/guard"
 	"github.com/netbirdio/netbird/client/internal/peer/ice"
+	"github.com/netbirdio/netbird/client/internal/peer/worker"
 	"github.com/netbirdio/netbird/client/internal/stdnet"
 	"github.com/netbirdio/netbird/util"
 )
@@ -368,7 +371,7 @@ func TestConn_onWGDisconnected_CheckSuccessResetsEscalation(t *testing.T) {
 	for i := 0; i < wgTimeoutEscalationThreshold-1; i++ {
 		conn.onWGDisconnected(conn.ctx)
 	}
-	conn.onWGCheckSuccess()
+	conn.onWGCheckSuccess(conn.ctx)
 
 	for i := 0; i < wgTimeoutEscalationThreshold-1; i++ {
 		conn.onWGDisconnected(conn.ctx)
@@ -422,6 +425,45 @@ func TestAheadscaleWGTimeoutIgnoresRetiredGeneration(t *testing.T) {
 
 	assert.Same(t, current, conn.wgWatcher)
 	assert.NoError(t, newCtx.Err())
+	conn.wgTimeouts = 2
+	conn.onWGCheckSuccess(oldCtx)
+	assert.Equal(t, 2, conn.wgTimeouts)
+	conn.onWGCheckSuccess(newCtx)
+	assert.Zero(t, conn.wgTimeouts)
+}
+
+// A failed ICE path must not immediately replace an available relay, and
+// closing that rejected ICE candidate must not remove the relay endpoint.
+func TestAheadscaleWGTimeoutKeepsRelay(t *testing.T) {
+	var disconnected []string
+	conn := newWGTimeoutTestConn(false, &disconnected)
+	conn.workerICE = &WorkerICE{}
+	conn.statusICE = worker.NewAtomicStatus()
+	conn.statusRelay = worker.NewAtomicStatus()
+	conn.statusRecorder = NewRecorder("https://mgm")
+	conn.currentConnPriority = conntype.ICEP2P
+	conn.statusRelay.SetConnected()
+
+	conn.onWGDisconnected(conn.ctx)
+	conn.currentConnPriority = conntype.Relay
+	assert.Equal(t, guard.ConnStatusConnected, conn.isConnectedOnAllWay())
+
+	candidate, remote := net.Pipe()
+	defer candidate.Close()
+	defer remote.Close()
+	conn.onICEConnectionIsReady(conntype.ICEP2P, ICEConnInfo{RemoteConn: candidate})
+	assert.Equal(t, conntype.Relay, conn.currentConnPriority)
+	assert.Equal(t, worker.StatusDisconnected, conn.statusICE.Get())
+	assert.NoError(t, remote.SetReadDeadline(time.Now().Add(time.Second)))
+	_, err := remote.Read(make([]byte, 1))
+	assert.ErrorIs(t, err, io.EOF, "the rejected direct candidate must be closed")
+
+	conn.onICEStateDisconnected(false)
+	assert.Equal(t, conntype.Relay, conn.currentConnPriority)
+	assert.Equal(t, worker.StatusConnected, conn.statusRelay.Get())
+
+	conn.statusRelay.SetDisconnected()
+	assert.False(t, conn.shouldKeepRelay(), "a missing relay must not prevent a direct recovery")
 }
 
 func TestMetricsConnType(t *testing.T) {

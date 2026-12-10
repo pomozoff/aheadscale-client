@@ -13,7 +13,7 @@ Approved by owner 11.12.2026 after AHEAD-43 confirmed stale Connected in .46. No
 
 ## Task
 
-- [ ] Add regressions for retiring an expired watcher and retaining relay after a direct timeout; see RED in targeted Actions.
-- [ ] Implement lifecycle and scoped failover, including generation cancellation and recovery after relay loss.
+- [x] Add regression for retiring an expired watcher; [RED run 48651844696](https://github.com/pomozoff/aheadscale-client/actions/runs/48651844696) failed on stale non-nil reference and uncancelled context, while obsolete-generation guard passed. Added relay-retention regression for GREEN.
+- [x] Implement lifecycle and scoped failover, including generation cancellation and recovery after relay loss.
 - [ ] Run targeted race-tested regressions and format check in Actions; preserve exact result.
 - [ ] Build new Linux candidate and repeat positive native traffic tests for own Ubuntu/Fedora; only then decide repeat soak. Never relabel .46 soak as PASS.

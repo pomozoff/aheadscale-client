@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/ice/v4"
@@ -131,6 +132,10 @@ type Conn struct {
 	// wgTimeouts counts consecutive WireGuard handshake timeouts without a
 	// successful handshake in between. Guarded by mu.
 	wgTimeouts int
+
+	// A timed-out ICE path must not immediately displace an available relay.
+	// Reset on relay loss; a new peer Conn starts without this preference.
+	relayFallbackPinned atomic.Bool
 
 	// used to store the remote Rosenpass key for Relayed connection in case of connection update from ice
 	rosenpassRemoteKey []byte
@@ -425,6 +430,14 @@ func (conn *Conn) onICEConnectionIsReady(priority conntype.ConnPriority, iceConn
 		return
 	}
 
+	if conn.currentConnPriority == conntype.Relay && conn.shouldKeepRelay() {
+		conn.Log.Infof("retain relay after WireGuard timeout; discard unverified ICE candidate")
+		if err := iceConnInfo.RemoteConn.Close(); err != nil {
+			conn.Log.Warnf("failed to close unverified ICE candidate: %v", err)
+		}
+		return
+	}
+
 	// this never should happen, because Relay is the lower priority and ICE always close the deprecated connection before upgrade
 	// todo consider to remove this check
 	if conn.currentConnPriority > priority {
@@ -509,8 +522,11 @@ func (conn *Conn) onICEStateDisconnected(sessionChanged bool) {
 		}
 	}
 
-	// switch back to relay connection
-	if conn.isReadyToUpgrade() {
+	// An ICE candidate can disconnect while relay is already active (for
+	// example after a rejected upgrade). Do not remove the relay endpoint.
+	if conn.currentConnPriority == conntype.Relay {
+		conn.Log.Debugf("ICE disconnected while relay is already active")
+	} else if conn.isReadyToUpgrade() {
 		conn.Log.Infof("ICE disconnected, set Relay to active connection")
 		conn.dumpState.SwitchToRelay()
 		if sessionChanged {
@@ -520,6 +536,9 @@ func (conn *Conn) onICEStateDisconnected(sessionChanged bool) {
 		// todo consider to move after the ConfigureWGEndpoint
 		conn.wgProxyRelay.Work()
 
+		// A watchdog that triggered this failover has already terminated.
+		// Capture a fresh baseline before changing the active endpoint.
+		conn.enableWgWatcherIfNeeded(time.Now())
 		presharedKey := conn.presharedKey(conn.rosenpassRemoteKey)
 		if err := conn.endpointUpdater.SwitchWGEndpoint(conn.wgProxyRelay.EndpointAddr(), presharedKey); err != nil {
 			conn.Log.Errorf("failed to switch to relay conn: %v", err)
@@ -647,6 +666,7 @@ func (conn *Conn) handleRelayDisconnectedLocked() {
 	}
 
 	conn.Log.Debugf("relay connection is disconnected")
+	conn.relayFallbackPinned.Store(false)
 
 	if conn.currentConnPriority == conntype.Relay {
 		conn.Log.Debugf("clean up WireGuard config")
@@ -701,6 +721,10 @@ func (conn *Conn) onWGDisconnected(watcherCtx context.Context) {
 		return
 	}
 
+	// The watchdog exits after this callback. Retire its reference now,
+	// including when another transport remains active. Otherwise the
+	// replacement would see a non-nil reference and never start checking.
+	conn.stopWgWatcher()
 	conn.Log.Warnf("WireGuard handshake timeout detected, closing current connection")
 
 	// Close the active connection based on current priority
@@ -709,6 +733,7 @@ func (conn *Conn) onWGDisconnected(watcherCtx context.Context) {
 		conn.workerRelay.CloseConn()
 		conn.handleRelayDisconnectedLocked()
 	case conntype.ICEP2P, conntype.ICETurn:
+		conn.relayFallbackPinned.Store(true)
 		conn.workerICE.Close()
 	default:
 		conn.Log.Debugf("No active connection to close on WG timeout")
@@ -824,6 +849,10 @@ func (conn *Conn) evalStatus() ConnStatus {
 	return StatusConnecting
 }
 
+func (conn *Conn) shouldKeepRelay() bool {
+	return conn.relayFallbackPinned.Load() && conn.statusRelay.Get() == worker.StatusConnected
+}
+
 // isConnectedOnAllWay evaluates the overall connection status based on ICE and Relay transports.
 //
 // The result is a tri-state:
@@ -831,6 +860,9 @@ func (conn *Conn) evalStatus() ConnStatus {
 //   - ConnStatusPartiallyConnected: relay is up but ICE is still pending/reconnecting
 //   - ConnStatusDisconnected:       no working transport
 func (conn *Conn) isConnectedOnAllWay() (status guard.ConnStatus) {
+	if conn.shouldKeepRelay() {
+		return guard.ConnStatusConnected
+	}
 	defer func() {
 		if status == guard.ConnStatusDisconnected {
 			conn.logTraceConnState()
@@ -874,7 +906,8 @@ func (conn *Conn) enableWgWatcherIfNeeded(enabledTime time.Time) {
 	go func() {
 		defer conn.wgWatcherWg.Done()
 		onDisconnected := func() { conn.onWGDisconnected(wgWatcherCtx) }
-		watcher.EnableWgWatcher(wgWatcherCtx, enabledTime, onDisconnected, conn.onWGHandshakeSuccess, conn.onWGCheckSuccess)
+		onCheckSuccess := func() { conn.onWGCheckSuccess(wgWatcherCtx) }
+		watcher.EnableWgWatcher(wgWatcherCtx, enabledTime, onDisconnected, conn.onWGHandshakeSuccess, onCheckSuccess)
 	}()
 }
 
@@ -885,7 +918,15 @@ func (conn *Conn) disableWgWatcherIfNeeded() {
 	if conn.currentConnPriority != conntype.None || conn.wgWatcher == nil {
 		return
 	}
-	conn.wgWatcherCancel()
+	conn.stopWgWatcher()
+}
+
+// stopWgWatcher drops the current generation without waiting for its goroutine.
+// Caller must hold conn.mu; the watchdog itself may be executing this callback.
+func (conn *Conn) stopWgWatcher() {
+	if conn.wgWatcherCancel != nil {
+		conn.wgWatcherCancel()
+	}
 	conn.wgWatcher = nil
 	conn.wgWatcherCancel = nil
 }
@@ -964,10 +1005,12 @@ func (conn *Conn) onWGHandshakeSuccess(when time.Time) {
 // onWGCheckSuccess is called for every watcher check that observed a fresh
 // handshake, including handshakes of connections that were already up when
 // the watcher started.
-func (conn *Conn) onWGCheckSuccess() {
+func (conn *Conn) onWGCheckSuccess(watcherCtx context.Context) {
 	conn.mu.Lock()
-	conn.wgTimeouts = 0
-	conn.mu.Unlock()
+	defer conn.mu.Unlock()
+	if conn.ctx.Err() == nil && watcherCtx.Err() == nil {
+		conn.wgTimeouts = 0
+	}
 }
 
 // recordConnectionMetrics records connection stage timestamps as metrics
