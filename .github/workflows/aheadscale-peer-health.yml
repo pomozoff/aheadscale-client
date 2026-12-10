@@ -20,7 +20,7 @@ jobs:
       - name: Targeted peer watchdog and failover regression
         run: go test -race -tags devcert -count=1 -timeout 5m ./client/internal/peer -run '^(TestAheadscaleWGTimeout|TestConn_onWGDisconnected|TestWGWatcher_)' -v
       - name: Format
-        run: test -z "$(gofmt -l client/internal/peer/conn.go client/internal/peer/conn_test.go)"
+        run: test -z "$(gofmt -l client/internal/peer/conn.go client/internal/peer/conn_test.go client/internal/peer/wg_watcher_test.go)"
       - name: Summary
         if: always()
         run: |

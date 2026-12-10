@@ -5,14 +5,18 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"testing"
 	"time"
 
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/netbirdio/netbird/client/iface"
+	"github.com/netbirdio/netbird/client/iface/configurer"
+	"github.com/netbirdio/netbird/client/iface/wgproxy"
 	"github.com/netbirdio/netbird/client/internal/metrics"
 	"github.com/netbirdio/netbird/client/internal/peer/conntype"
 	"github.com/netbirdio/netbird/client/internal/peer/dispatcher"
@@ -451,10 +455,10 @@ func TestAheadscaleWGTimeoutKeepsRelay(t *testing.T) {
 	candidate, remote := net.Pipe()
 	defer candidate.Close()
 	defer remote.Close()
+	assert.NoError(t, remote.SetReadDeadline(time.Now().Add(time.Second)))
 	conn.onICEConnectionIsReady(conntype.ICEP2P, ICEConnInfo{RemoteConn: candidate})
 	assert.Equal(t, conntype.Relay, conn.currentConnPriority)
 	assert.Equal(t, worker.StatusDisconnected, conn.statusICE.Get())
-	assert.NoError(t, remote.SetReadDeadline(time.Now().Add(time.Second)))
 	_, err := remote.Read(make([]byte, 1))
 	assert.ErrorIs(t, err, io.EOF, "the rejected direct candidate must be closed")
 
@@ -464,6 +468,86 @@ func TestAheadscaleWGTimeoutKeepsRelay(t *testing.T) {
 
 	conn.statusRelay.SetDisconnected()
 	assert.False(t, conn.shouldKeepRelay(), "a missing relay must not prevent a direct recovery")
+}
+
+type watchdogTestInterface struct {
+	WGIface
+	endpoint *net.UDPAddr
+}
+
+func (w *watchdogTestInterface) GetStats() (map[string]configurer.WGStats, error) {
+	return map[string]configurer.WGStats{}, nil
+}
+
+func (w *watchdogTestInterface) UpdatePeer(_ string, _ []netip.Prefix, _ time.Duration, endpoint *net.UDPAddr, _ *wgtypes.Key) error {
+	w.endpoint = endpoint
+	return nil
+}
+
+func (w *watchdogTestInterface) RemoveEndpointAddress(_ string) error {
+	w.endpoint = nil
+	return nil
+}
+
+type watchdogTestRelay struct {
+	wgproxy.Proxy
+	active bool
+}
+
+func (r *watchdogTestRelay) Work() { r.active = true }
+func (r *watchdogTestRelay) EndpointAddr() *net.UDPAddr {
+	return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 51830}
+}
+func (r *watchdogTestRelay) CloseConn() error { r.active = false; return nil }
+
+// Exercise the transition itself rather than only checking the reference.
+// The relay must have a fresh live generation after the old ICE watcher exits.
+func TestAheadscaleWGTimeoutRearmsRelayWatcher(t *testing.T) {
+	var disconnected []string
+	conn := newWGTimeoutTestConn(false, &disconnected)
+	conn.statusICE = worker.NewAtomicStatus()
+	conn.statusRelay = worker.NewAtomicStatus()
+	conn.statusICE.SetConnected()
+	conn.statusRelay.SetConnected()
+	conn.statusRecorder = NewRecorder("https://mgm")
+	conn.guard = guard.NewGuard(conn.Log, nil, time.Second, nil, nil)
+	conn.dumpState = newStateDump(conn.config.Key, conn.Log, conn.statusRecorder)
+	conn.workerICE = &WorkerICE{}
+	conn.currentConnPriority = conntype.ICEP2P
+
+	wg := &watchdogTestInterface{}
+	relay := &watchdogTestRelay{}
+	conn.config.WgConfig.WgInterface = wg
+	conn.endpointUpdater = NewEndpointUpdater(conn.Log, conn.config.WgConfig, true)
+	conn.wgProxyRelay = relay
+
+	ctx, cancel := context.WithCancel(conn.ctx)
+	defer cancel()
+	old := &WGWatcher{}
+	conn.wgWatcher = old
+	conn.wgWatcherCancel = cancel
+	defer func() {
+		conn.mu.Lock()
+		conn.stopWgWatcher()
+		conn.mu.Unlock()
+		conn.wgWatcherWg.Wait()
+	}()
+
+	conn.onWGDisconnected(ctx)
+	conn.onICEStateDisconnected(false)
+	assert.Equal(t, conntype.Relay, conn.currentConnPriority)
+	assert.True(t, relay.active)
+	assert.Equal(t, relay.EndpointAddr(), wg.endpoint)
+	assert.NotNil(t, conn.wgWatcher)
+	assert.NotSame(t, old, conn.wgWatcher)
+
+	conn.mu.Lock()
+	conn.handleRelayDisconnectedLocked()
+	conn.mu.Unlock()
+	assert.Equal(t, conntype.None, conn.currentConnPriority)
+	assert.False(t, conn.relayFallbackPinned.Load())
+	assert.Nil(t, conn.wgWatcher)
+	assert.Nil(t, wg.endpoint)
 }
 
 func TestMetricsConnType(t *testing.T) {
