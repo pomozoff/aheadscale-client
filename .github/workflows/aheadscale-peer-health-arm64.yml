@@ -1,0 +1,41 @@
+name: Aheadscale peer health ARM64 diagnostic
+on:
+  push:
+    branches: [codex/ahead43-peer-health]
+    paths:
+      - '.github/workflows/aheadscale-peer-health-arm64.yml'
+      - 'client/internal/peer/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  arm64-daemon:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.7'
+      - name: Build ARM64 daemon with preview release flags
+        run: |
+          set -euo pipefail
+          mkdir -p peer-health-arm64
+          origin=https://aheadscale.ru
+          version=$(cat packaging/aheadscale/version.txt)
+          ldflags="-s -w -X github.com/netbirdio/netbird/version.version=$version -X github.com/netbirdio/netbird/client/internal/profilemanager.DefaultManagementURL=$origin -X github.com/netbirdio/netbird/client/internal/profilemanager.DefaultAdminURL=$origin -X github.com/netbirdio/netbird/client/internal/profilemanager.LockedServerOrigin=$origin"
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o peer-health-arm64/aheadscale ./client
+          git rev-parse HEAD > peer-health-arm64/source.txt
+          printf '%s\n' "$version" > peer-health-arm64/version.txt
+          cd peer-health-arm64
+          sha256sum aheadscale source.txt version.txt > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: aheadscale-peer-health-arm64-DIAGNOSTIC
+          path: peer-health-arm64/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Summary
+        if: always()
+        run: |
+          printf '### AHEAD-41 ARM64 daemon diagnostic\n\nSource: `%s`\nResult: `%s`\nNot an installer or public candidate.\n' "$GITHUB_SHA" "${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
