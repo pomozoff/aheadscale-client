@@ -548,6 +548,12 @@ func TestAheadscaleWGTimeoutRearmsRelayWatcher(t *testing.T) {
 	assert.False(t, conn.relayFallbackPinned.Load())
 	assert.Nil(t, conn.wgWatcher)
 	assert.Nil(t, wg.endpoint)
+
+	// A closed/reopened Conn is a new attempt, even when the same
+	// Conn object is reused by the lazy connection controller.
+	conn.relayFallbackPinned.Store(true)
+	conn.setStatusToDisconnected()
+	assert.False(t, conn.relayFallbackPinned.Load())
 }
 
 func TestMetricsConnType(t *testing.T) {

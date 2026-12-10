@@ -799,6 +799,7 @@ func (conn *Conn) updateIceState(iceConnInfo ICEConnInfo, updateTime time.Time) 
 }
 
 func (conn *Conn) setStatusToDisconnected() {
+	conn.relayFallbackPinned.Store(false)
 	conn.statusRelay.SetDisconnected()
 	conn.statusICE.SetDisconnected()
 	conn.currentConnPriority = conntype.None
