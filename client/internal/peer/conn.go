@@ -131,6 +131,7 @@ type Conn struct {
 	wgWatcherCancel context.CancelFunc
 
 	directWatchCancel context.CancelFunc
+	directWatchUntil  time.Time
 
 	// wgTimeouts counts consecutive WireGuard handshake timeouts without a
 	// successful handshake in between. Guarded by mu.
@@ -520,6 +521,11 @@ func (conn *Conn) onICEStateDisconnected(sessionChanged bool) {
 	}
 
 	conn.Log.Tracef("ICE connection state changed to disconnected")
+	// The other peer can fall back before our local monitor expires.
+	// Keep Relay on this side too when the new Direct path fails its trial.
+	if time.Now().Before(conn.directWatchUntil) && conn.canWatchDirect() {
+		conn.relayFallbackPinned.Store(true)
+	}
 	conn.stopDirectWatch()
 
 	if conn.wgProxyICE != nil {

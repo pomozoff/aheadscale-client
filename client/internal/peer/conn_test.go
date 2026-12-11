@@ -503,6 +503,19 @@ func (r *watchdogTestRelay) CloseConn() error { r.active = false; return nil }
 // Exercise the transition itself rather than only checking the reference.
 // The relay must have a fresh live generation after the old ICE watcher exits.
 func TestAheadscaleWGTimeoutRearmsRelayWatcher(t *testing.T) {
+	t.Run("local watchdog timeout", func(t *testing.T) {
+		checkRelayAfterDirectFailure(t, false, true)
+	})
+	t.Run("remote ICE disconnect during direct trial", func(t *testing.T) {
+		checkRelayAfterDirectFailure(t, true, true)
+	})
+	t.Run("remote ICE disconnect after direct trial", func(t *testing.T) {
+		checkRelayAfterDirectFailure(t, true, false)
+	})
+}
+
+func checkRelayAfterDirectFailure(t *testing.T, remoteDisconnect, wantPinned bool) {
+	t.Helper()
 	var disconnected []string
 	conn := newWGTimeoutTestConn(false, &disconnected)
 	conn.statusICE = worker.NewAtomicStatus()
@@ -533,13 +546,22 @@ func TestAheadscaleWGTimeoutRearmsRelayWatcher(t *testing.T) {
 		conn.wgWatcherWg.Wait()
 	}()
 
-	conn.onWGDisconnected(ctx)
+	if !remoteDisconnect {
+		conn.onWGDisconnected(ctx)
+	} else if wantPinned {
+		conn.directWatchUntil = time.Now().Add(time.Minute)
+	} else {
+		conn.directWatchUntil = time.Now().Add(-time.Minute)
+	}
 	conn.onICEStateDisconnected(false)
+	assert.Equal(t, wantPinned, conn.relayFallbackPinned.Load())
 	assert.Equal(t, conntype.Relay, conn.currentConnPriority)
 	assert.True(t, relay.active)
 	assert.Equal(t, relay.EndpointAddr(), wg.endpoint)
 	assert.NotNil(t, conn.wgWatcher)
-	assert.NotSame(t, old, conn.wgWatcher)
+	if !remoteDisconnect {
+		assert.NotSame(t, old, conn.wgWatcher)
+	}
 
 	conn.mu.Lock()
 	conn.handleRelayDisconnectedLocked()

@@ -53,6 +53,7 @@ func (conn *Conn) startDirectWatch() {
 
 	ctx, cancel := context.WithCancel(conn.ctx)
 	conn.directWatchCancel = cancel
+	conn.directWatchUntil = time.Now().Add(directWatchWindow)
 	conn.wgWatcherWg.Add(1)
 	go func() {
 		defer conn.wgWatcherWg.Done()
@@ -91,6 +92,7 @@ func (conn *Conn) canWatchDirect() bool {
 
 // Caller holds conn.mu.
 func (conn *Conn) stopDirectWatch() {
+	conn.directWatchUntil = time.Time{}
 	if conn.directWatchCancel != nil {
 		conn.directWatchCancel()
 		conn.directWatchCancel = nil
