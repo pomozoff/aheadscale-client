@@ -556,6 +556,28 @@ func TestAheadscaleWGTimeoutRearmsRelayWatcher(t *testing.T) {
 	assert.False(t, conn.relayFallbackPinned.Load())
 }
 
+func TestAheadscaleWGTimeoutDirectStallRequiresCurrentFallback(t *testing.T) {
+	var disconnected []string
+	conn := newWGTimeoutTestConn(false, &disconnected)
+	conn.workerICE = &WorkerICE{}
+	conn.statusRelay = worker.NewAtomicStatus()
+	conn.currentConnPriority = conntype.ICEP2P
+	conn.wgProxyRelay = &watchdogTestRelay{}
+
+	conn.onDirectStall(conn.ctx)
+	assert.False(t, conn.relayFallbackPinned.Load(), "keep Direct when Relay is down")
+
+	conn.statusRelay.SetConnected()
+	staleCtx, cancel := context.WithCancel(conn.ctx)
+	cancel()
+	conn.onDirectStall(staleCtx)
+	assert.False(t, conn.relayFallbackPinned.Load(), "ignore a stale monitor")
+
+	conn.onDirectStall(conn.ctx)
+	assert.True(t, conn.relayFallbackPinned.Load())
+	assert.Equal(t, 0, conn.wgTimeouts, "a data stall is not a handshake failure")
+}
+
 func TestMetricsConnType(t *testing.T) {
 	tests := []struct {
 		name     string

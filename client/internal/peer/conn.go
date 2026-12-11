@@ -129,6 +129,9 @@ type Conn struct {
 	wgWatcher       *WGWatcher
 	wgWatcherWg     sync.WaitGroup
 	wgWatcherCancel context.CancelFunc
+
+	directWatchCancel context.CancelFunc
+
 	// wgTimeouts counts consecutive WireGuard handshake timeouts without a
 	// successful handshake in between. Guarded by mu.
 	wgTimeouts int
@@ -315,6 +318,7 @@ func (conn *Conn) Close(signalToRemote bool) {
 
 	conn.Log.Infof("close peer connection")
 	conn.ctxCancel()
+	conn.stopDirectWatch()
 
 	if conn.wgWatcherCancel != nil {
 		conn.wgWatcherCancel()
@@ -502,6 +506,7 @@ func (conn *Conn) onICEConnectionIsReady(priority conntype.ConnPriority, iceConn
 
 	conn.currentConnPriority = priority
 	conn.statusICE.SetConnected()
+	conn.startDirectWatch()
 	conn.updateIceState(iceConnInfo, updateTime)
 	conn.doOnConnected(iceConnInfo.RosenpassPubKey, iceConnInfo.RosenpassAddr, updateTime)
 }
@@ -515,6 +520,7 @@ func (conn *Conn) onICEStateDisconnected(sessionChanged bool) {
 	}
 
 	conn.Log.Tracef("ICE connection state changed to disconnected")
+	conn.stopDirectWatch()
 
 	if conn.wgProxyICE != nil {
 		if err := conn.wgProxyICE.CloseConn(); err != nil {
@@ -608,6 +614,9 @@ func (conn *Conn) onRelayConnectionIsReady(rci RelayConnInfo) {
 		conn.setRelayedProxy(wgProxy, rci.relayedConn)
 		conn.statusRelay.SetConnected()
 		conn.updateRelayStatus(rci.relayedConn.RemoteAddr().String(), rci.rosenpassPubKey, time.Now())
+		if conn.directWatchCancel == nil {
+			conn.startDirectWatch()
+		}
 		return
 	}
 
@@ -666,6 +675,7 @@ func (conn *Conn) handleRelayDisconnectedLocked() {
 	}
 
 	conn.Log.Debugf("relay connection is disconnected")
+	conn.stopDirectWatch()
 	conn.relayFallbackPinned.Store(false)
 
 	if conn.currentConnPriority == conntype.Relay {
@@ -724,6 +734,7 @@ func (conn *Conn) onWGDisconnected(watcherCtx context.Context) {
 	// The watchdog exits after this callback. Retire its reference now,
 	// including when another transport remains active. Otherwise the
 	// replacement would see a non-nil reference and never start checking.
+	conn.stopDirectWatch()
 	conn.stopWgWatcher()
 	conn.Log.Warnf("WireGuard handshake timeout detected, closing current connection")
 

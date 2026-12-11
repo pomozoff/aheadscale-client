@@ -191,3 +191,45 @@ func TestWGWatcher_ReEnable(t *testing.T) {
 		t.Errorf("timeout")
 	}
 }
+
+func TestWGWatcher_DirectTrialFallbackRequiresOutgoingTraffic(t *testing.T) {
+	now := time.Now()
+	var trial directTrial
+	initial := configurer.WGStats{TxBytes: 100, RxBytes: 100}
+	if trial.stalled(now, initial) || trial.stalled(now.Add(20*time.Second), initial) {
+		t.Fatal("idle peer must not fall back")
+	}
+	outgoing := configurer.WGStats{TxBytes: 220, RxBytes: 100}
+	if trial.stalled(now.Add(25*time.Second), outgoing) ||
+		trial.stalled(now.Add(39*time.Second), outgoing) {
+		t.Fatal("outgoing traffic must receive a response window")
+	}
+	if !trial.stalled(now.Add(40*time.Second), outgoing) {
+		t.Fatal("outgoing traffic with no receive progress must fall back")
+	}
+}
+
+func TestWGWatcher_DirectTrialClearsOnReceiveOrCounterReset(t *testing.T) {
+	now := time.Now()
+	for _, next := range []configurer.WGStats{
+		{TxBytes: 220, RxBytes: 120},
+		{TxBytes: 0, RxBytes: 0},
+	} {
+		var trial directTrial
+		trial.stalled(now, configurer.WGStats{TxBytes: 100, RxBytes: 100})
+		trial.stalled(now.Add(5*time.Second), configurer.WGStats{TxBytes: 220, RxBytes: 100})
+		if trial.stalled(now.Add(20*time.Second), next) || trial.stalled(now.Add(35*time.Second), next) {
+			t.Fatal("receive progress or a recreated peer must clear the pending stall")
+		}
+	}
+}
+
+func TestWGWatcher_DirectTrialIgnoresSmallKeepalives(t *testing.T) {
+	now := time.Now()
+	var trial directTrial
+	trial.stalled(now, configurer.WGStats{})
+	keepalive := configurer.WGStats{TxBytes: 32}
+	if trial.stalled(now.Add(5*time.Second), keepalive) || trial.stalled(now.Add(25*time.Second), keepalive) {
+		t.Fatal("a small keepalive alone must not trigger relay fallback")
+	}
+}
