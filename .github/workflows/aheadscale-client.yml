@@ -276,8 +276,30 @@ jobs:
       - name: Нативный Qt/KDE toolchain
         run: |
           snapshot=20261109T155700Z
-          sudo apt-get --snapshot "$snapshot" update -qq
-          sudo apt-get --snapshot "$snapshot" install -y --no-install-recommends cmake g++ pkg-config qt6-base-dev libkf6coreaddons-dev libkf6networkmanagerqt-dev libkf6widgetsaddons-dev libnm-dev plasma-nm
+          apt_options=(--snapshot "$snapshot")
+          if [ "${{ matrix.arch }}" = arm64 ]; then
+            # The pinned snapshot has the required binary indexes. Exclude
+            # backports, extra components and optional indexes that returned 404.
+            sources="$RUNNER_TEMP/aheadscale-plasma.sources"
+            cat > "$sources" <<'SOURCES'
+          Types: deb
+          URIs: https://archive.ubuntu.com/ubuntu
+          Suites: resolute resolute-updates resolute-security
+          Components: main universe
+          Architectures: arm64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          Snapshot: yes
+          SOURCES
+            apt_options+=(
+              -o "Dir::Etc::sourcelist=$sources"
+              -o Dir::Etc::sourceparts=-
+              -o Acquire::Languages=none
+              -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
+              -o Acquire::Retries=2
+            )
+          fi
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update -qq
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends cmake g++ pkg-config qt6-base-dev libkf6coreaddons-dev libkf6networkmanagerqt-dev libkf6widgetsaddons-dev libnm-dev plasma-nm
       - name: KDE factory, настройки, браузерный SSO и уничтожение диалога
         run: python3 -B testing/aheadscale/run.py --suite plasma --output ci-results/plasma
       - name: Краткий результат
