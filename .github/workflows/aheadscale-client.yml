@@ -278,8 +278,9 @@ jobs:
           snapshot=20261109T155700Z
           apt_options=(--snapshot "$snapshot")
           if [ "${{ matrix.arch }}" = arm64 ]; then
-            # The pinned snapshot has the required binary indexes. Exclude
-            # backports, extra components and optional indexes that returned 404.
+            # The ARM runner ships Mesa packages newer than the pinned snapshot.
+            # Resolve the full graphics stack from Ubuntu's signed archive.
+            # The producer still enforces the pinned Qt/KDE toolchain versions.
             sources="$RUNNER_TEMP/aheadscale-plasma.sources"
             cat > "$sources" <<'SOURCES'
           Types: deb
@@ -288,9 +289,8 @@ jobs:
           Components: main universe
           Architectures: arm64
           Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-          Snapshot: yes
           SOURCES
-            apt_options+=(
+            apt_options=(
               -o "Dir::Etc::sourcelist=$sources"
               -o Dir::Etc::sourceparts=-
               -o Acquire::Languages=none
