@@ -277,16 +277,16 @@ jobs:
         run: |
           snapshot=20261109T155700Z
           apt_options=(--snapshot "$snapshot")
+          plasma_input=plasma-nm
           if [ "${{ matrix.arch }}" = arm64 ]; then
-            # The ARM runner ships Mesa packages newer than the pinned snapshot.
-            # Resolve the full graphics stack from Ubuntu's signed archive.
-            # The producer still enforces the pinned Qt/KDE toolchain versions.
+            # Keep the editor ABI from the signed snapshot, but resolve its
+            # dependencies against the runner's current Mesa and Ubuntu archive.
             sources="$RUNNER_TEMP/aheadscale-plasma.sources"
             cat > "$sources" <<'SOURCES'
           Types: deb
           URIs: https://archive.ubuntu.com/ubuntu
-          Suites: resolute resolute-updates resolute-security
-          Components: main universe
+          Suites: resolute-updates
+          Components: universe
           Architectures: arm64
           Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
           SOURCES
@@ -297,9 +297,22 @@ jobs:
               -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
               -o Acquire::Retries=2
             )
+            sudo apt-get "${apt_options[@]}" --snapshot "$snapshot" -o APT::Update::Error-Mode=any update -qq
+            plasma_dir=$(mktemp -d "$RUNNER_TEMP/plasma-nm.XXXXXX")
+            (
+              cd "$plasma_dir"
+              apt-get "${apt_options[@]}" --snapshot "$snapshot" download 'plasma-nm=4:6.6.6-0ubuntu0.1'
+            )
+            plasma_pkgs=("$plasma_dir"/plasma-nm_*_arm64.deb)
+            test "${#plasma_pkgs[@]}" -eq 1
+            test -f "${plasma_pkgs[0]}"
+            chmod 0755 "$plasma_dir"
+            plasma_input="${plasma_pkgs[0]}"
+            sed -i -e 's/^Suites:.*/Suites: resolute resolute-updates resolute-security/' \
+              -e 's/^Components:.*/Components: main universe/' "$sources"
           fi
           sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update -qq
-          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends cmake g++ pkg-config qt6-base-dev libkf6coreaddons-dev libkf6networkmanagerqt-dev libkf6widgetsaddons-dev libnm-dev plasma-nm
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends cmake g++ pkg-config qt6-base-dev libkf6coreaddons-dev libkf6networkmanagerqt-dev libkf6widgetsaddons-dev libnm-dev "$plasma_input"
       - name: KDE factory, настройки, браузерный SSO и уничтожение диалога
         run: python3 -B testing/aheadscale/run.py --suite plasma --output ci-results/plasma
       - name: Краткий результат
