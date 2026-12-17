@@ -46,11 +46,16 @@ class Installer:
     @staticmethod
     def _run(args):
         timeout = 45
-        # A policy rebuild can take substantially longer than listing modules.
-        if args[:2] == ['semodule', '-lfull']:
-            timeout = 120
-        elif args[:2] in (['semodule', '-i'], ['semodule', '-r']):
-            timeout = 600
+        # Policy rebuilds and systemd reloads can outlast short status queries.
+        if args[0] == 'semodule':
+            if args[1] == '-lfull':
+                timeout = 120
+            elif args[1] in ('-i', '-r'):
+                timeout = 600
+        elif args[0] == 'systemctl' and args[1] in (
+            'daemon-reload', 'enable', 'disable', 'mask', 'reload', 'restart', 'stop',
+        ):
+            timeout = 180
         return subprocess.run(args, check=False, timeout=timeout, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True)
     def path(self, absolute):
