@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+import subprocess
 
 loader = importlib.machinery.SourceFileLoader('lifecycle', str(Path(__file__).parent / 'scripts/networkmanager-lifecycle'))
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -169,6 +171,45 @@ class LifecycleTests(unittest.TestCase):
         self.installer.write_json(lifecycle.PRIVATE, receipt, 0o600)
         with self.assertRaises(ValueError): self.installer.uninstall()
         self.assertEqual(self.calls, [])
+    def test_fresh_rpm_checks_names_without_hashing_unrelated_modules(self):
+        self.files[lifecycle.POLICY] = hashlib.sha256(b'policy').hexdigest()
+        def listing(args):
+            self.calls.append(args)
+            return subprocess.CompletedProcess(args, 0, '100 other pp\n400 nm_aheadscale_other pp')
+        self.installer.runner = listing
+        self.installer.preflight('desktop')
+        self.assertEqual(self.calls, [['semodule', '-lfull']])
+
+    def test_fresh_rpm_refuses_foreign_module_or_failed_listing(self):
+        self.files[lifecycle.POLICY] = hashlib.sha256(b'policy').hexdigest()
+        for code, output in [(0, '400 nm_aheadscale pp'), (0, '100 nm_aheadscale pp'), (1, '')]:
+            with self.subTest(code=code, output=output):
+                self.installer.runner = lambda args: subprocess.CompletedProcess(args, code, output)
+                with self.assertRaises(ValueError):
+                    self.installer.preflight('desktop')
+
+    def test_existing_policy_requires_priority_and_fingerprint(self):
+        receipt = {'files': {lifecycle.POLICY: 'x'}, 'selinux_module_fingerprint': '400 nm_aheadscale pp sha256:trusted'}
+        for output in ('', '100 nm_aheadscale pp sha256:trusted', '400 nm_aheadscale pp sha256:trusted\n100 nm_aheadscale pp sha256:other'):
+            with self.subTest(output=output):
+                self.installer.runner = lambda args: subprocess.CompletedProcess(args, 0, output)
+                with self.assertRaises(ValueError):
+                    self.installer.verify_policy(receipt)
+
+    def test_selinux_operations_have_bounded_timeouts_only_for_semodule(self):
+        with patch.object(lifecycle.subprocess, 'run') as run:
+            for args, limit in [(['systemctl', 'daemon-reload'], 45),
+                                (['semodule', '-lfull'], 120),
+                                (['semodule', '-lfull', '-m'], 120),
+                                (['semodule', '-i', lifecycle.POLICY], 600),
+                                (['semodule', '-r', 'nm_aheadscale'], 600)]:
+                with self.subTest(args=args):
+                    lifecycle.Installer._run(args)
+                    self.assertEqual(run.call_args.kwargs['timeout'], limit)
+            run.side_effect = subprocess.TimeoutExpired(['semodule', '-lfull'], 120)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                lifecycle.Installer._run(['semodule', '-lfull'])
+
     def test_changed_selinux_module_is_refused_before_cleanup(self):
         from types import SimpleNamespace
         policy = '/usr/share/selinux/packages/nm_aheadscale.pp'
