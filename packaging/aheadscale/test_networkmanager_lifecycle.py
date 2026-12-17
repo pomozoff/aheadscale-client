@@ -196,9 +196,14 @@ class LifecycleTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.installer.verify_policy(receipt)
 
-    def test_selinux_operations_have_bounded_timeouts_only_for_semodule(self):
+    def test_installer_bounds_policy_and_service_operations(self):
         with patch.object(lifecycle.subprocess, 'run') as run:
-            for args, limit in [(['systemctl', 'daemon-reload'], 45),
+            for args, limit in [(['systemctl', 'is-active', 'aheadscale.service'], 45),
+                                (['systemctl', 'is-enabled', 'aheadscale.service'], 45),
+                                (['systemctl', 'daemon-reload'], 180),
+                                (['systemctl', 'enable', 'aheadscale-nm-controller.service'], 180),
+                                (['systemctl', 'restart', 'aheadscale.service'], 180),
+                                (['/usr/bin/aheadscale', 'status', '--json'], 45),
                                 (['semodule', '-lfull'], 120),
                                 (['semodule', '-lfull', '-m'], 120),
                                 (['semodule', '-i', lifecycle.POLICY], 600),
