@@ -45,7 +45,13 @@ class Installer:
         self.runner = runner or self._run
     @staticmethod
     def _run(args):
-        return subprocess.run(args, check=False, timeout=45, stdin=subprocess.DEVNULL,
+        timeout = 45
+        # A policy rebuild can take substantially longer than listing modules.
+        if args[:2] == ['semodule', '-lfull']:
+            timeout = 120
+        elif args[:2] in (['semodule', '-i'], ['semodule', '-r']):
+            timeout = 600
+        return subprocess.run(args, check=False, timeout=timeout, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True)
     def path(self, absolute):
         path = self.root / absolute.lstrip('/')
@@ -165,20 +171,26 @@ class Installer:
         old = self.read_json(STATE, private=True)
         generation = old['Intent']['Generation'] + 1 if old else 1
         self.write_json(STATE, {'Version': 1, 'BootID': boot, 'Intent': {'Connected': connected, 'Generation': generation}, 'PendingCancel': False, 'ActivationOwner': '', 'ActivationGeneration': 0}, 0o600)
-    def policy_fingerprint(self):
-        text = self.command(['semodule', '-lfull', '-m'])
-        matches = [' '.join(line.split()) for line in text.splitlines() if len(line.split()) > 1 and line.split()[1] == 'nm_aheadscale']
+    def policy_entry(self, *, checksum):
+        # -m hashes every module in the store, even on a clean installation.
+        args = ['semodule', '-lfull']
+        if checksum:
+            args.append('-m')
+        text = self.command(args)
+        matches = [fields for line in text.splitlines()
+                   if len(fields := line.split()) > 1 and fields[1] == 'nm_aheadscale']
         if not matches: return None
-        if len(matches) != 1 or matches[0].split()[0] != '400':
+        if len(matches) != 1 or matches[0][0] != '400':
             raise ValueError('Обнаружены посторонние приоритеты SELinux-модуля Aheadscale')
-        return matches[0]
+        return ' '.join(matches[0])
     def verify_policy(self, receipt):
-        if POLICY not in self.manifest.get('files', {}) and (not receipt or POLICY not in receipt['files']): return
-        current = self.policy_fingerprint()
-        if receipt and receipt.get('installed', True):
-            if current != receipt.get('selinux_module_fingerprint'):
+        previous_policy = receipt is not None and POLICY in receipt['files']
+        if not previous_policy and POLICY not in self.manifest.get('files', {}): return
+        if previous_policy and receipt.get('installed', True):
+            current = self.policy_entry(checksum=True)
+            if current is None or current != receipt.get('selinux_module_fingerprint'):
                 raise ValueError('SELinux-модуль Aheadscale изменён или удалён; автоматическая замена запрещена')
-        elif current is not None:
+        elif self.policy_entry(checksum=False) is not None:
             raise ValueError('Имя SELinux-модуля Aheadscale уже занято чужой установкой')
     def command(self, args, allowed=(0,)):
         result = self.runner(args)
@@ -292,7 +304,7 @@ class Installer:
             policy = self.path('/usr/share/selinux/packages/nm_aheadscale.pp')
             if policy.exists():
                 self.command(['semodule', '-i', str(policy)])
-                fingerprint = self.policy_fingerprint()
+                fingerprint = self.policy_entry(checksum=True)
                 if fingerprint is None: raise ValueError('Установленный SELinux-модуль Aheadscale не найден')
                 receipt = self.receipt(verify_files=False)
                 receipt['selinux_module_fingerprint'] = fingerprint
