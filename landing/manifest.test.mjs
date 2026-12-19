@@ -2,12 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseManifest } from './manifest.mjs';
 
-const version = '0.80.0-aheadscale.33';
+const version = '0.80.0-aheadscale.49';
 const name = `aheadscale_${version}_linux_arm64_public.deb`;
 const candidate = () => ({
   schemaVersion: 1, channel: 'beta', releaseReady: true, clientVersion: version,
   packages: [{ name, platform: 'linux', architecture: 'arm64', kind: 'desktop',
-    format: 'deb', sha256: 'a'.repeat(64), size: 29519002,
+    format: 'deb', sha256: '83a5078ce1334feedd9cdbf7b7ab64195c881384125796eb62cdba3cf099264a', size: 29526524,
     url: `https://aheadscale.ru/downloads/preview/${version}/linux-arm64/${name}` }],
 });
 
@@ -24,8 +24,12 @@ test('допущенный пакет сохраняет хеш, размер, �
   assert.equal(result.ready, true);
   assert.equal(result.packages[0].version, version);
   assert.equal(result.packages[0].url, m.packages[0].url);
-  assert.equal(result.packages[0].sha256, 'a'.repeat(64));
-  assert.equal(result.packages[0].size, 29519002);
+  assert.equal(result.packages[0].sha256, m.packages[0].sha256);
+  assert.equal(result.packages[0].size, 29526524);
+});
+test('согласованный по формату пакет вне подписанного списка закрывает каталог', () => {
+  const old=JSON.parse(JSON.stringify(candidate()).replaceAll(version,'0.80.0-aheadscale.33'));
+  assert.throws(() => parseManifest(old));
 });
 for (const [title, edit] of [
   ['не объект', () => null], ['неверная схема', m => (m.schemaVersion=2,m)],
@@ -49,7 +53,7 @@ for (const [field, value] of [
   ['url','https://github.com/pomozoff/aheadscale-client/actions/runs/1'],
   ['sha256','a'.repeat(64)+'\n'], ['sha256','a'.repeat(63)], ['sha256','z'.repeat(64)],
   ['size',0], ['size',-1], ['size','42'], ['size',1.5],
-  ['platform','android'], ['architecture','mips'], ['kind','unknown'],
+  ['platform',['linux']], ['platform','android'], ['architecture','mips'], ['kind','unknown'],
   ['format','sh'], ['name','<img src=x onerror=alert(1)>.deb'],
 ]) test(`некорректный ${field}: ${String(value).slice(0,45)}`, () => {
   const m = candidate(); m.packages[0][field] = value;

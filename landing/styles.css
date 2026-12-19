@@ -71,7 +71,7 @@ button,a {
 button:disabled {
   cursor:not-allowed
 }
-a:focus-visible,button:focus-visible {
+a:focus-visible,button:focus-visible,summary:focus-visible {
   outline:3px solid var(--focus);
   outline-offset:5px;
   border-radius:5px
@@ -498,6 +498,30 @@ h1 {
   overflow-wrap:anywhere;
   color:var(--muted);
   margin-top:5px
+}
+.package details {
+  grid-column:1/-1;
+  font-size:14px;
+  overflow-wrap:anywhere;
+  color:var(--link)
+}
+.package summary {
+  width:fit-content;
+  cursor:pointer;
+  font-weight:600
+}
+.package details p {
+  margin-block:10px
+}
+.package details div {
+  display:flex;
+  flex-wrap:wrap;
+  gap:10px 20px
+}
+.package details a {
+  color:var(--link);
+  text-decoration:underline;
+  text-underline-offset:3px
 }
 .package .button {
   padding-inline:16px;
