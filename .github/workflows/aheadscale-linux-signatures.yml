@@ -1,0 +1,65 @@
+name: Aheadscale Linux release signatures
+on:
+  push:
+    branches: [main, aheadscale, 'codex/**']
+    paths: ['docs/aheadscale/linux-signing/**', '.github/workflows/aheadscale-linux-signatures.yml']
+  pull_request:
+    paths: ['docs/aheadscale/linux-signing/**', '.github/workflows/aheadscale-linux-signatures.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify the two signed lists and reject substitutions
+        working-directory: docs/aheadscale/linux-signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '6784633eaa28a478cb11c03ea99f68c7289b8f8bb8248b22cb4de145132c3d3f  aheadscale-release.gpg' | sha256sum --strict --check -
+          key="$PWD/aheadscale-release.gpg"
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          export GNUPGHOME="$work"
+          gpg --batch --with-colons --show-keys "$key" |
+            awk -F: '$1=="fpr"{print $10}' > "$work/keys"
+          printf '%s\n' 5734DD26515BCD17BCADF6A5506536B557143E5E 8B08FE15DF06365AD688D4311C814B4F6AA91719 | diff -u - "$work/keys"
+          for rev in 49 51; do
+            dir="0.80.0-aheadscale.$rev"
+            sums="$dir/SHA256SUMS"
+            gpgv --keyring "$key" --status-fd 1 "$sums.asc" "$sums" |
+              awk '$2=="VALIDSIG" && $3=="8B08FE15DF06365AD688D4311C814B4F6AA91719" && $NF=="5734DD26515BCD17BCADF6A5506536B557143E5E" {n++} END {exit n!=1}'
+            { cat "$sums"; printf '\n'; } > "$work/modified"
+            if gpgv --keyring "$key" "$sums.asc" "$work/modified"; then
+              echo "Accepted a modified list"; exit 1
+            fi
+            other=49
+            if [[ "$rev" == 49 ]]; then other=51; fi
+            if gpgv --keyring "$key" "0.80.0-aheadscale.$other/SHA256SUMS.asc" "$sums"; then
+              echo "Accepted a signature from another version"; exit 1
+            fi
+            while read -r hash path; do
+              [[ "$hash" =~ ^[0-9a-f]{64}$ && "$path" =~ ^linux-(arm64|amd64)/aheadscale_[a-z0-9._-]+$ ]]
+              file=${path##*/}
+              printf 'modified package\n' > "$work/$file"
+              awk -v file="$file" '$2=="linux-amd64/" file || $2=="linux-arm64/" file {print $1 "  " file}' "$sums" > "$work/one"
+              [[ $(cat "$work/one") == "$hash  $file" ]]
+              if (cd "$work" && sha256sum --strict --check one); then
+                echo "Accepted a different file for $file"; exit 1
+              fi
+              echo "$path" >> "$work/paths"
+            done < "$sums"
+          done
+          sort "$work/paths" > "$work/sorted"
+          diff -u - "$work/sorted" <<'EXPECTED'
+          linux-amd64/aheadscale_0.80.0-aheadscale.49_linux_amd64_public.deb
+          linux-amd64/aheadscale_0.80.0-aheadscale.49_linux_amd64_public_cli.deb
+          linux-arm64/aheadscale_0.80.0-aheadscale.49_linux_arm64_public.deb
+          linux-arm64/aheadscale_0.80.0-aheadscale.51_linux_arm64_public.rpm
+          EXPECTED
+          echo "Two signatures verified. Four filenames matched. Changed lists, swapped signatures and substituted package data were rejected. No installers downloaded." >> "$GITHUB_STEP_SUMMARY"
