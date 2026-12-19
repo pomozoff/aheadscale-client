@@ -146,5 +146,78 @@ class DownloadsTests(unittest.TestCase):
             self.export()
 
 
+class FrozenLinuxCatalogTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.output = self.root / 'private'
+        (self.root / 'linux').mkdir()
+        self.items = []
+        for arch, kind, ext, revision in (
+                ('amd64', 'desktop', 'deb', 49), ('arm64', 'desktop', 'deb', 49),
+                ('arm64', 'desktop', 'rpm', 51), ('amd64', 'cli', 'deb', 49)):
+            version = f'0.80.0-aheadscale.{revision}'
+            suffix = 'public_cli' if kind == 'cli' else 'public'
+            name = f'aheadscale_{version}_linux_{arch}_{suffix}.{ext}'
+            data = name.encode()
+            (self.root / 'linux' / name).write_bytes(data)
+            self.items.append(dict(id=f'linux-{arch}-{kind}-{ext}', platform='linux',
+                                   file=name, local_path='linux/' + name,
+                                   architecture=arch, format=ext, version=version,
+                                   source_commit=('a' if revision == 49 else 'b') * 40,
+                                   producer={'run_id': revision}, size=len(data),
+                                   sha256=hashlib.sha256(data).hexdigest()))
+        self.items.append({'platform': 'windows', 'local_path': '../not-selected'})
+
+    def export(self):
+        return downloads.stage_linux_set(self.items, self.root, self.output)
+
+    def test_exact_selection_keeps_version_commit_and_role(self):
+        self.export()
+        self.assertEqual(list(self.output.iterdir()), [self.output / 'preview'])
+        for revision, commit, count in [(49, 'a', 3), (51, 'b', 1)]:
+            version = f'0.80.0-aheadscale.{revision}'
+            folder = self.output / 'preview' / version
+            data = json.loads((folder / 'manifest.json').read_text())
+            self.assertEqual((data['version'], data['sourceCommit']), (version, commit * 40))
+            self.assertEqual(data['channel'], 'preview')
+            self.assertIs(data['releaseReady'], False)
+            self.assertEqual(len(data['packages']), count)
+            for entry in data['packages']:
+                key = 'cli' if '_cli.' in entry['name'] else 'desktop'
+                self.assertEqual(entry['kind'], key)
+                self.assertEqual(entry['buildRun'], revision)
+                path = f"linux-{entry['architecture']}/{entry['name']}"
+                self.assertEqual(entry['url'], f'{downloads.BASE_URL}/preview/{version}/{path}')
+                self.assertEqual((folder / path).read_bytes(), entry['name'].encode())
+        with self.assertRaises(FileExistsError):
+            self.export()
+
+    def test_no_partial_output_after_last_package_failure(self):
+        (self.root / self.items[2]['local_path']).write_bytes(b'changed RPM')
+        with self.assertRaises(ValueError):
+            self.export()
+        self.assertFalse(self.output.exists())
+
+    def test_reject_incomplete_duplicate_or_redirected_selection(self):
+        for changed in [self.items[1:], self.items + self.items[:1],
+                        [dict(self.items[0], local_path='../escape')] + self.items[1:],
+                        [dict(self.items[0], source_commit='c' * 40)] + self.items[1:]]:
+            with self.assertRaises(ValueError):
+                downloads.stage_linux_set(changed, self.root, self.output)
+            self.assertFalse(self.output.exists())
+        (self.root / 'linux').rename(self.root / 'other')
+        (self.root / 'linux').symlink_to(self.root / 'other')
+        with self.assertRaises(ValueError):
+            self.export()
+
+    def test_reject_unpinned_registry_even_with_matching_package_digests(self):
+        raw = json.dumps({'kind': 'candidate_set_for_acceptance', 'artifacts': self.items}).encode()
+        with self.assertRaisesRegex(ValueError, 'SHA256'):
+            downloads.export_registry(raw, self.root, self.output)
+        self.assertFalse(self.output.exists())
+
+
 if __name__ == '__main__':
     unittest.main()
