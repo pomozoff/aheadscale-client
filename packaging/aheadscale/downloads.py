@@ -11,6 +11,12 @@ import tempfile
 
 
 BASE_URL = 'https://aheadscale.ru/downloads'
+# headscale, signed commit 4a8c39bbfae871a3d7ef43c03788b36c544979a8.
+R5_SHA256 = '9c630e5e9e061efeb70be8c5e0e1641cf02753f85bb32350a3ba90eedd1defa0'
+R5_LINUX = {
+    'linux-amd64-desktop-deb', 'linux-arm64-desktop-deb',
+    'linux-amd64-cli-deb', 'linux-arm64-desktop-rpm',
+}
 
 
 def require(condition, message):
@@ -56,13 +62,21 @@ def export_preview(registry, artifact_root, output):
             require(isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)
                     and type(size) is int and size > 0, 'Некорректные SHA256 или размер')
             name = f['name']
-            entries.append((folder / name, {
-                'name': name, 'platform': 'linux', 'architecture': arch,
-                'kind': 'cli' if '_cli.' in name else 'desktop', 'format': name.rsplit('.', 1)[1],
-                'buildRun': run, 'sha256': digest, 'size': size,
-                'url': f'{BASE_URL}/preview/{version}/linux-{arch}/{name}',
-            }))
+            entries.append(catalog_entry(folder, name, version, arch, run, digest, size))
 
+    return write_version(output, version, commit, entries)
+
+
+def catalog_entry(folder, name, version, arch, run, digest, size):
+    return folder / name, {
+        'name': name, 'platform': 'linux', 'architecture': arch,
+        'kind': 'cli' if '_cli.' in name else 'desktop', 'format': name.rsplit('.', 1)[1],
+        'buildRun': run, 'sha256': digest, 'size': size,
+        'url': f'{BASE_URL}/preview/{version}/linux-{arch}/{name}',
+    }
+
+
+def write_version(output, version, commit, entries):
     parent = Path(output) / 'preview'
     parent.mkdir(parents=True, exist_ok=True)
     target = parent / version
@@ -109,6 +123,52 @@ def export_preview(registry, artifact_root, output):
         lock.unlink()
 
 
+def stage_linux_set(artifacts, artifact_root, output):
+    """Keep the per-version catalog contract. Expose both directories together."""
+    root = Path(artifact_root).resolve(strict=True)
+    folder = root / 'linux'
+    require(folder.resolve(strict=True) == folder, 'Каталог Linux содержит symlink')
+    selected = [a for a in artifacts if a['platform'] == 'linux']
+    require(len(selected) == len(R5_LINUX) and {a['id'] for a in selected} == R5_LINUX,
+            'Нужны ровно четыре выбранных Linux-пакета r5')
+    commits, groups = {}, {}
+    for item in selected:
+        _, arch, kind, ext = item['id'].split('-')
+        version = '0.80.0-aheadscale.51' if ext == 'rpm' else '0.80.0-aheadscale.49'
+        suffix = 'public_cli' if kind == 'cli' else 'public'
+        name = f'aheadscale_{version}_linux_{arch}_{suffix}.{ext}'
+        require(item['file'] == name and item['local_path'] == 'linux/' + name
+                and item['version'] == version and item['architecture'] == arch
+                and item['format'] == ext, 'Несовпадение пакета с его назначением')
+        commit = item['source_commit']
+        require(re.fullmatch(r'[0-9a-f]{40}', commit) and commits.setdefault(version, commit) == commit,
+                'Версия не соответствует исходному commit')
+        groups.setdefault(version, []).append(catalog_entry(
+            folder, name, version, arch, item['producer']['run_id'], item['sha256'], item['size']))
+
+    target = Path(output)
+    if target.exists() or target.is_symlink():
+        raise FileExistsError('Для закрытого комплекта нужен новый каталог')
+    with tempfile.TemporaryDirectory(prefix='.r5-', dir=target.parent) as tmp:
+        stage = Path(tmp) / 'catalog'
+        stage.mkdir(mode=0o700)
+        for version in sorted(groups):
+            write_version(stage, version, commits[version], groups[version])
+        stage.rename(target)
+    return target
+
+
+def export_registry(raw, artifact_root, output):
+    registry = json.loads(raw)
+    if 'builds' in registry and 'artifacts' not in registry and 'kind' not in registry:
+        return export_preview(registry, artifact_root, output)
+    require(hashlib.sha256(raw).hexdigest() == R5_SHA256, 'SHA256 реестра r5 не совпадает')
+    require(registry['kind'] == 'candidate_set_for_acceptance' and registry['frozen'] is True
+            and registry['release_ready'] is False and registry['admitted_platforms'] == [],
+            'Ожидался закрытый комплект кандидатов')
+    return stage_linux_set(registry['artifacts'], artifact_root, output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--registry', type=Path, required=True)
@@ -116,7 +176,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     try:
-        result = export_preview(json.loads(args.registry.read_text()), args.artifact_root, args.output)
+        result = export_registry(args.registry.read_bytes(), args.artifact_root, args.output)
     except (ValueError, OSError, KeyError, TypeError) as error:
         parser.exit(1, f'Экспорт остановлен: {error}\n')
     print(f'Каталог preview подготовлен: {result}. Выпуск беты не выполнялся.')

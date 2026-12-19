@@ -4,7 +4,33 @@
 для ручных загрузок. Он не проверяет наличие обновлений на устройстве,
 не устанавливает пакеты и не разрешает выпуск беты.
 
-## Подготовка preview
+## Закрытый каталог Linux r5
+
+Для AHEAD-44 используйте реестр `docs/releases/2026-12-19-beta-candidate-set.json`
+из подписанного коммита `4a8c39bbfae871a3d7ef43c03788b36c544979a8` репозитория
+headscale. Сверьте подпись с доверенным ключом. Экспортёр закрепляет SHA-256
+исходного файла целиком. Сохраните его без переформатирования.
+
+```bash
+set -eu
+headscale="$HOME/Developer/headscale"
+rev=4a8c39bbfae871a3d7ef43c03788b36c544979a8
+releases="$HOME/.local/state/aheadscale-releases"
+git -C "$headscale" verify-commit "$rev"
+git -C "$headscale" show "$rev:docs/releases/2026-12-19-beta-candidate-set.json" |
+  python3 -B packaging/aheadscale/downloads.py --registry /dev/stdin \
+    --artifact-root "$releases/ahead44-r5" --output "$releases/linux-r5-catalog"
+```
+
+Нужен новый выходной каталог вне корня веб-сервера. Экспортёр создаёт
+его только после сверки всех четырёх файлов. В `preview/0.80.0-aheadscale.49/`
+попадают три DEB (Desktop x64 и ARM64, CLI x64), а в
+`preview/0.80.0-aheadscale.51/` один RPM (Desktop ARM64).
+У каждой версии собственные `manifest.json`, `sourceCommit` и `SHA256SUMS`.
+Ссылки обозначают будущие пути. На этом шаге файлы доступны только локально,
+`releaseReady=false`, публичный каталог и манифест беты остаются без изменений.
+
+## Подготовка preview .33
 
 Исходный реестр — проверенный JSON в `headscale/docs/releases/`. Путь
 `--artifact-root` ограничивает каталоги, из которых разрешено брать файлы.
