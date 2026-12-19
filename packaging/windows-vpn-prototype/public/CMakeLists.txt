@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(AheadscaleIdentity LANGUAGES CXX)
+add_executable(identity identity.cpp)
+target_link_libraries(identity PRIVATE ole32 userenv advapi32 shlwapi)
+target_compile_features(identity PRIVATE cxx_std_17)

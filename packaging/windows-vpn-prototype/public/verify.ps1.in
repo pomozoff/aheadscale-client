@@ -1,0 +1,23 @@
+# Verify the signed public MSIX and, when provided, the installed VPN owner.
+param([Parameter(Mandatory)][string]$Msix, [switch]$Installed)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$signature = Get-AuthenticodeSignature -LiteralPath $Msix
+if ($signature.Status -ne 'Valid' -or !$signature.SignerCertificate) { throw 'Untrusted MSIX signature' }
+$cert = $signature.SignerCertificate
+if ($cert.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256) -ne '@PIN@') { throw 'Wrong publisher certificate' }
+$package = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Msix).Path)
+try {
+    $xml = [xml]::new()
+    $xml.XmlResolver = $null
+    $xml.Load($package.GetEntry('AppxManifest.xml').Open())
+    if ($xml.Package.Identity.Name -cne 'Aheadscale.VpnPrototype' -or $xml.Package.Identity.Publisher -cne $cert.Subject) {
+        throw 'Package identity mismatch'
+    }
+} finally { $package.Dispose() }
+if ($Installed) {
+    $app = @(Get-AppxPackage -Name 'Aheadscale.VpnPrototype')
+    if ($app.Count -ne 1 -or $app[0].PackageFamilyName -cne '@FAMILY@' -or $app[0].Publisher -cne $cert.Subject) {
+        throw 'Unexpected VPN owner'
+    }
+}

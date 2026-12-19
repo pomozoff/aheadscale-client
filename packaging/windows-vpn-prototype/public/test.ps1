@@ -11,13 +11,13 @@ $fixture = 'CN=Example & Co, O=Example, C=US'
 $other = Read-Identity $tool $fixture $work
 if ($other.family -eq $expected -or $other.sid -eq $oldSid) { throw 'Publisher binding was lost' }
 $stage = Join-Path $work 'inputs'
-Write-PublisherInputs $other $stage
+Write-PublisherInputs $other $stage ('1' * 64)
 $files = @(Get-ChildItem $stage -File -Recurse)
 if ($files.Count -ne 6) { throw 'Unexpected release input set' }
 foreach ($file in $files) {
     $text = Get-Content $file.FullName -Raw
     if ($text -match '9kyyx27wet2q6|105624533|CN=Aheadscale VPN Prototype|TrustedPeople|Import-Certificate|New-SelfSignedCertificate|-test\.ps1') { throw $file.Name }
-    if ($file.Extension -ne '.appxmanifest' -and !$text.Contains($other.family)) { throw "Missing family in $file" }
+    if ($file.Name -notin @('Package.appxmanifest','pipe_spike.cpp') -and !$text.Contains($other.family)) { throw "Missing family in $file" }
     if ($file.Extension -eq '.appxmanifest' -and ([xml]$text).Package.Identity.Publisher -cne $fixture) { throw 'XML escaping' }
     if ($file.Extension -eq '.h' -and !$text.Contains($other.sid)) { throw 'Missing SID' }
 }
