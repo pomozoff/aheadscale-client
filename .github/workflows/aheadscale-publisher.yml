@@ -1,0 +1,25 @@
+name: Aheadscale Windows publisher
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/ahead16-public-signing']
+    paths:
+      - '.github/workflows/aheadscale-publisher.yml'
+      - 'packaging/windows-vpn-prototype/public/**'
+  pull_request:
+    paths:
+      - 'packaging/windows-vpn-prototype/**'
+      - 'client/internal/windowsvpn/session_windows.go'
+permissions:
+  contents: read
+jobs:
+  identity:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check Windows publisher binding without installing a package
+        shell: pwsh
+        run: ./packaging/windows-vpn-prototype/public/test.ps1
